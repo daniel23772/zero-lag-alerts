@@ -9,6 +9,7 @@ silently changed.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any, Dict, Union
 
@@ -143,3 +144,80 @@ def load_config(path: Union[str, Path]) -> Dict[str, Any]:
     except json.JSONDecodeError as exc:
         raise ConfigError(f"config file {config_path} is not valid JSON: {exc}") from exc
     return validate_config(raw)
+
+
+def default_raw_config() -> Dict[str, Any]:
+    """Shipped default configuration (used by /reset)."""
+    return {
+        "global": dict(GLOBAL_DEFAULTS),
+        "instruments": {
+            "gold": {
+                "enabled": True,
+                "symbol": market.AUTO_DISCOVER,
+                "alert_name": DEFAULT_ALERT_NAMES["gold"],
+                "direction_timeframe": "1D",
+                "entry_timeframe": "4H",
+                "exit_mode": "entry_timeframe",
+                "length": 70,
+                "band_multiplier": 1.2,
+            },
+            "bitcoin": {
+                "enabled": True,
+                "symbol": market.AUTO_DISCOVER,
+                "alert_name": DEFAULT_ALERT_NAMES["bitcoin"],
+                "direction_timeframe": "1D",
+                "entry_timeframe": "4H",
+                "exit_mode": "direction_timeframe",
+                "length": 70,
+                "band_multiplier": 1.2,
+            },
+        },
+    }
+
+
+def default_config() -> Dict[str, Any]:
+    """Validated default configuration."""
+    return validate_config(default_raw_config())
+
+
+GLOBAL_ORDER = (
+    "monitor_interval",
+    "length",
+    "band_multiplier",
+    "confirmation",
+    "major_signals_only",
+    "continuations",
+    "duplicate_protection",
+)
+INSTRUMENT_ORDER = (
+    "enabled",
+    "symbol",
+    "alert_name",
+    "direction_timeframe",
+    "entry_timeframe",
+    "exit_mode",
+    "length",
+    "band_multiplier",
+)
+
+
+def save_config(path: Union[str, Path], cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Validate and write the config atomically. Returns the saved config."""
+    resolved = validate_config(cfg)
+    raw = {
+        "global": {key: resolved["global"][key] for key in GLOBAL_ORDER},
+        "instruments": {
+            key: {field: resolved["instruments"][key][field] for field in INSTRUMENT_ORDER}
+            for key in INSTRUMENT_KEYS
+        },
+    }
+    config_path = Path(path)
+    tmp_path = config_path.with_name(config_path.name + ".tmp")
+    try:
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        text = json.dumps(raw, indent=2, ensure_ascii=False) + "\n"
+        tmp_path.write_text(text, encoding="utf-8")
+        os.replace(tmp_path, config_path)
+    except OSError as exc:
+        raise ConfigError(f"cannot write config file {config_path}: {exc}") from exc
+    return resolved
