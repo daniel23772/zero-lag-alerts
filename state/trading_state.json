@@ -1,4 +1,41 @@
 {
-  "version": 1,
-  "instruments": {}
+  "instruments": {
+    "bitcoin": {
+      "alert_name": "BTCUSD",
+      "initialized_at_utc": "2026-12-19T11:19:47Z",
+      "last_processed_epoch": {
+        "1D": 1797552000,
+        "4H": 1797652800
+      },
+      "last_run_utc": "2026-12-19T11:19:47Z",
+      "last_signal": null,
+      "pending_alerts": [],
+      "position": "FLAT",
+      "processed_signals": [],
+      "symbol": "cryBTCUSD",
+      "trends": {
+        "1D": -1,
+        "4H": 1
+      }
+    },
+    "gold": {
+      "alert_name": "XAUUSD",
+      "initialized_at_utc": "2026-12-19T11:19:47Z",
+      "last_processed_epoch": {
+        "1D": 1797552000,
+        "4H": 1797624000
+      },
+      "last_run_utc": "2026-12-19T11:19:47Z",
+      "last_signal": null,
+      "pending_alerts": [],
+      "position": "FLAT",
+      "processed_signals": [],
+      "symbol": "frxXAUUSD",
+      "trends": {
+        "1D": -1,
+        "4H": -1
+      }
+    }
+  },
+  "version": 1
 }
