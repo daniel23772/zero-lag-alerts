@@ -7,7 +7,7 @@ A read-only alert system for **Gold** and **Bitcoin**.
 - Strategy: higher-timeframe direction filter (default Daily), entry timeframe (default 4H), and two exit modes.
 - Alerts: **Telegram** (BUY, SELL, CLOSE BUY, CLOSE SELL).
 - Settings: edit `config/config.json`, or send `/help` to the bot and change settings from Telegram.
-- Runs on **GitHub Actions** every 5 minutes. No paid server.
+- Runs on **GitHub Actions**. One worker job checks the market every 5 minutes for about 5.5 hours, then the next worker job starts. No paid server.
 - It never sends orders to Deriv. You trade manually.
 
 > **Read "TradingView parity status" below before you use the alerts with real money.**
@@ -86,7 +86,7 @@ When Gold is closed (weekends), no new Gold candle appears, so no Gold signal is
 
 ```text
 zero-lag-alerts/
-├── .github/workflows/monitor.yml   # 5-minute GitHub Actions workflow
+├── .github/workflows/monitor.yml   # GitHub Actions worker workflow
 ├── config/config.json              # global + per-instrument settings
 ├── src/
 │   ├── deriv.py                    # read-only Deriv WebSocket client
@@ -98,7 +98,7 @@ zero-lag-alerts/
 │   ├── state.py                    # persistent state load/save
 │   ├── market.py                   # timeframes, symbol discovery, candle checks
 │   ├── config.py                   # configuration validation
-│   └── main.py                     # one finite monitoring run
+│   └── main.py                     # one monitoring run, or the 5-minute worker loop (--worker)
 ├── state/trading_state.json        # committed state (updated by the workflow)
 ├── tests/                          # automated tests (pytest)
 ├── requirements.txt
@@ -159,7 +159,7 @@ All settings are in `config/config.json`. There are two levels:
 - `alert_name` is optional (defaults `XAUUSD` / `BTCUSD`).
 - Only `gold` and `bitcoin` are allowed. Continuations, intrabar signals and disabled duplicate protection are rejected by the config check. The run stops with a clear error instead of silently changing your settings.
 
-Restart delay: `monitor_interval` is 300 seconds and matches the workflow schedule. GitHub Actions schedules the runs; the Python program does not loop.
+Check interval: `monitor_interval` is 300 seconds. The workflow runs `python -m src.main --worker --interval-seconds 300 --duration-minutes 330`: one monitor pass every 5 minutes for about 5.5 hours, then the next worker job starts. See section 8.
 
 ## 5. Market data (Deriv)
 
@@ -306,7 +306,7 @@ A change applies to the same run that reads the command. `/set`, `/enable`, `/di
 ### Repository visibility and Actions minutes
 
 - **Public repository (recommended):** standard GitHub-hosted runners are free. No billing limit for this workflow.
-- **Private repository:** the free plan includes 2,000 Actions minutes per month. One run every 5 minutes is 288 runs per day, about 8,640 runs per month. Each run takes about 30-60 seconds, so 5-minute scheduling uses far more than 2,000 minutes per month. Use a public repository, or make the schedule less frequent in `.github/workflows/monitor.yml` (for example `*/30 * * * *`).
+- **Private repository:** the free plan includes 2,000 Actions minutes per month. The worker keeps one job running all month (about 43,200 minutes), which is far more than 2,000 minutes. Use a public repository.
 - Secrets work the same in public and private repositories. Secrets are not shown in logs, and the workflow file does not contain any secret values.
 
 ### Steps
@@ -327,10 +327,14 @@ A change applies to the same run that reads the command. `/set`, `/enable`, `/di
 
 The workflow file is `.github/workflows/monitor.yml`:
 
-- `schedule: cron "*/5 * * * *"` and `workflow_dispatch` (manual run).
-- `concurrency` group `zero-lag-alerts-monitor` with `cancel-in-progress: false`: two runs never overlap and never corrupt state.
-- `timeout-minutes: 8`: a run cannot hang forever.
-- `contents: write` permission for the state and config commits.
+- `workflow_dispatch` (manual run and the worker's successor run) and `schedule: cron "2-59/5 * * * *"` as a fallback.
+- The job runs `python -m src.main --worker --duration-minutes 330 --interval-seconds 300`: one monitor pass every 5 minutes inside one job. GitHub's `schedule` event can start runs hours late or drop them (seen on 2026-12-19: only 2 scheduled runs in 8 hours), so the 5-minute timer lives in the job, not in the cron.
+- At start, the worker checks that the workflow is active and dispatches the next worker run with `GITHUB_TOKEN` (`workflow_dispatch` always creates a run, also with `GITHUB_TOKEN`). That run waits in the concurrency queue and starts as soon as this job ends. So the chain continues without the GitHub scheduler.
+- To stop the bot: disable the workflow (**Actions -> Zero Lag Alerts Monitor -> ... -> Disable workflow**), then cancel the running job. A disabled workflow makes the worker skip the successor dispatch, so the chain ends when the current job stops.
+- `concurrency` group `zero-lag-alerts-monitor` with `cancel-in-progress: false`: only one worker runs at a time; one next run waits.
+- `timeout-minutes: 350`: safety margin below the 6-hour job limit (the worker stops after 330 minutes).
+- `contents: write` permission for the state and config commits, and `actions: write` for the successor dispatch.
+- The worker commits `state/trading_state.json` and `config/config.json` after each pass (message ends with `[skip ci]`). The final workflow step saves again if a pass was cut off.
 - A failure step sends a short Telegram message if a run fails.
 
 ### Windows PowerShell commands
@@ -390,7 +394,7 @@ Behaviour:
 - **Telegram failure:** the alert stays in `pending_alerts`, state is saved, the run exits with an error, and the next run retries the queue in order before new alerts. The workflow failure step also warns you in Telegram.
 - **One instrument fails:** the other instrument still runs. State for the failed instrument is not changed. The run exits with an error.
 - **Corrupt state file:** the run fails loudly. The file is never silently replaced. Restore the committed file or, to start fresh, reset it to `{"version": 1, "instruments": {}}`.
-- **GitHub Actions delays:** scheduled runs can start a few minutes late. Alerts can arrive after the candle close, not at the exact second.
+- **Check interval:** the worker runs a pass every 5 minutes, so an alert can arrive up to about 5 minutes after the candle close, plus run time (about 20-30 seconds). If only the `schedule` fallback starts the job, the delay can be hours.
 
 ## 10. Run locally
 
@@ -403,6 +407,7 @@ pip install -r requirements.txt
 python -m pytest -q            # automated tests
 python -m src.main --dry-run   # real Deriv data, prints alerts, sends nothing, saves nothing
 python -m src.main             # real run; needs TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID
+python -m src.main --worker --duration-minutes 1   # same as the GitHub job, short test (no dispatch outside GitHub)
 ```
 
 For a real local run, copy `.env.example` to `.env`, fill in the values, and keep `.env` out of Git (it is already in `.gitignore`).
@@ -414,9 +419,9 @@ Exit codes: `0` = run finished with no errors; `1` = error (config, Deriv, Teleg
 - The formulas match the original AlgoAlpha Pine Script (see section 6), but the output is not yet compared candle by candle with a TradingView chart. **Gold daily is the most affected.**
 - Deriv gives about one year of daily history. Gold daily cannot use `length` above about 85. Bitcoin daily above about 120.
 - The Gold daily 210-ATR window is full only after about 20 more trading days from the first run (as of 2026-12-19). Until then the Gold daily direction can differ from TradingView.
-- Alerts depend on GitHub Actions and Telegram availability. Schedule runs can be delayed. GitHub may pause schedules on inactive repositories; the state commits keep the repository active, and you can always press **Run workflow** manually.
+- Alerts depend on GitHub Actions and Telegram availability. The worker chain covers the GitHub schedule delay, but if the chain breaks (for example after a long GitHub outage, or after the workflow is disabled), only the `schedule` fallback remains and that can be late. You can always press **Run workflow** manually to start a new 5.5-hour worker.
 - Signals are computed only when the workflow runs. A candle that closes between two runs is processed on the next run.
 - No automatic trading. No stop loss, take profit or position size logic. The system only tracks FLAT / LONG / SHORT and sends alerts.
-- Telegram commands are read only when a run starts, so a reply can take up to 5 minutes. If the bot cannot read Telegram messages, the run still computes and sends alerts and logs a warning.
+- Telegram commands are read once per pass, so a reply can take up to 5 minutes. If the bot cannot read Telegram messages, the pass still computes and sends alerts and logs a warning.
 - This project does not read TradingView and makes no promise about future prices.
 - A Telegram alert is not a guarantee of delivery to your phone if Telegram itself is down; the pending queue resends on the next successful run.

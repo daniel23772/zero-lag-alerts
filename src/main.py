@@ -1,8 +1,16 @@
-"""One finite monitoring run, started by GitHub Actions or manually.
+"""Monitoring run and the long-running worker.
 
-Flow: load config -> load state -> connect to Deriv -> fetch closed candles ->
+One run: load config -> load state -> connect to Deriv -> fetch closed candles ->
 evaluate direction/entry/exit -> send Telegram alerts -> save state -> exit.
-There is no infinite loop here; the workflow scheduler starts each run.
+`python -m src.main` does one run.
+
+`python -m src.main --worker` keeps running inside one job: one run every 5
+minutes for --duration-minutes, a state/config commit after each run, and a
+dispatch of the next worker run with GITHUB_TOKEN at start. GitHub's `schedule`
+event is best-effort (in December 2026 scheduled runs for this repository
+started hours late or not at all). `workflow_dispatch` always creates a run,
+also with GITHUB_TOKEN, and the concurrency queue starts the successor when
+this job ends. The `schedule` trigger stays as a fallback.
 """
 
 from __future__ import annotations
@@ -11,10 +19,14 @@ import argparse
 import asyncio
 import logging
 import os
+import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+import requests
 
 from . import alerts, commands, config as config_module, market, state as state_module
 from .deriv import DerivClient, DerivError
@@ -31,6 +43,13 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = ROOT / "config" / "config.json"
 DEFAULT_STATE = ROOT / "state" / "trading_state.json"
 PROCESSED_LIMIT = 500
+DEFAULT_INTERVAL_SECONDS = 300
+# A job is cancelled after 6 hours (360 minutes). 330 leaves a margin.
+DEFAULT_DURATION_MINUTES = 330
+WORKFLOW_FILE = "monitor.yml"
+TRACKED_PATHS = ("state/trading_state.json", "config/config.json")
+COMMIT_MESSAGE = "chore: update trading state and config [skip ci]"
+GITHUB_API = "https://api.github.com"
 
 logger = logging.getLogger("src.main")
 
@@ -48,6 +67,23 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run",
         action="store_true",
         help="fetch data and print alerts without sending Telegram messages or saving state",
+    )
+    parser.add_argument(
+        "--worker",
+        action="store_true",
+        help="run one pass every --interval-seconds for --duration-minutes, commit state, and dispatch the next worker run",
+    )
+    parser.add_argument(
+        "--interval-seconds",
+        type=int,
+        default=DEFAULT_INTERVAL_SECONDS,
+        help="worker: time between passes (minimum 60)",
+    )
+    parser.add_argument(
+        "--duration-minutes",
+        type=int,
+        default=DEFAULT_DURATION_MINUTES,
+        help="worker: how long this job keeps running",
     )
     return parser
 
@@ -198,6 +234,189 @@ async def run_once(args: argparse.Namespace) -> int:
     return 1 if (errors or delivery_failed) else 0
 
 
+def worker_sleep(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def worker_monotonic() -> float:
+    return time.monotonic()
+
+
+def _short(text: str, limit: int = 300) -> str:
+    return " ".join((text or "").split())[:limit]
+
+
+def worker_run_pass(config_path: str, state_path: str, dry_run: bool) -> int:
+    """Run one finite pass (same code as `python -m src.main`)."""
+    argv = ["--config", config_path, "--state", state_path]
+    if dry_run:
+        argv.append("--dry-run")
+    pass_args = build_parser().parse_args(argv)
+    try:
+        return asyncio.run(run_once(pass_args))
+    except Exception:  # noqa: BLE001 - one failed pass must not stop the worker
+        logger.exception("monitor pass failed")
+        return 1
+
+
+def _git(*argv: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", *argv], cwd=str(ROOT), capture_output=True, text=True, timeout=120
+    )
+
+
+def worker_commit_state_and_config() -> bool:
+    """Commit and push state/config when they changed. Returns True when pushed."""
+    try:
+        status = _git("status", "--porcelain", "--", *TRACKED_PATHS)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("git status failed: %s", exc)
+        return False
+    if status.returncode != 0:
+        logger.warning("git status failed: %s", _short(status.stderr))
+        return False
+    if not status.stdout.strip():
+        return False
+
+    branch = os.environ.get("GITHUB_REF_NAME", "").strip() or "main"
+    add = _git("add", "--", *TRACKED_PATHS)
+    if add.returncode != 0:
+        logger.warning("git add failed: %s", _short(add.stderr))
+        return False
+    commit = _git(
+        "-c",
+        "user.name=github-actions[bot]",
+        "-c",
+        "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+        "commit",
+        "-m",
+        COMMIT_MESSAGE,
+    )
+    if commit.returncode != 0:
+        logger.warning("git commit failed: %s", _short(commit.stderr or commit.stdout))
+        return False
+    pull = _git("pull", "--rebase", "--autostash", "origin", branch)
+    if pull.returncode != 0:
+        logger.warning("git pull --rebase failed: %s", _short(pull.stderr or pull.stdout))
+        return False
+    push = _git("push", "origin", f"HEAD:{branch}")
+    if push.returncode != 0:
+        logger.warning("git push failed: %s", _short(push.stderr or push.stdout))
+        return False
+    logger.info("committed and pushed state/config")
+    return True
+
+
+def _github_headers(token: str) -> dict:
+    return {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+
+
+def worker_workflow_is_active(
+    session: Any, repo: str, workflow: str, token: str
+) -> Optional[bool]:
+    response = session.get(
+        f"{GITHUB_API}/repos/{repo}/actions/workflows/{workflow}",
+        headers=_github_headers(token),
+        timeout=20,
+    )
+    if response.status_code != 200:
+        logger.warning("could not read workflow state (HTTP %s)", response.status_code)
+        return None
+    try:
+        return response.json().get("state") == "active"
+    except ValueError:
+        return None
+
+
+def worker_dispatch_workflow(
+    session: Any, repo: str, workflow: str, ref: str, token: str
+) -> bool:
+    response = session.post(
+        f"{GITHUB_API}/repos/{repo}/actions/workflows/{workflow}/dispatches",
+        headers=_github_headers(token),
+        json={"ref": ref},
+        timeout=20,
+    )
+    if response.status_code != 204:
+        logger.warning(
+            "workflow dispatch failed (HTTP %s): %s", response.status_code, _short(response.text)
+        )
+        return False
+    return True
+
+
+def worker_dispatch_successor(
+    session: Optional[Any] = None, workflow: str = WORKFLOW_FILE
+) -> Optional[bool]:
+    """Queue the next worker run now, so it starts when this job ends.
+
+    Uses GITHUB_TOKEN from the workflow. workflow_dispatch always creates a run,
+    also when the token is GITHUB_TOKEN. Returns True when dispatched, False on
+    failure, and None when not applicable (local run, or the workflow is
+    disabled - that is the off switch for the chain).
+    """
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    if not token or not repo:
+        return None
+    ref = os.environ.get("GITHUB_REF_NAME", "").strip() or "main"
+    sender = session or requests
+    try:
+        active = worker_workflow_is_active(sender, repo, workflow, token)
+        if active is False:
+            logger.info("workflow is disabled: not dispatching a successor run")
+            return None
+        if active is None:
+            return False
+        if worker_dispatch_workflow(sender, repo, workflow, ref, token):
+            logger.info("dispatched the next worker run for %s (%s)", repo, ref)
+            return True
+    except requests.RequestException as exc:
+        logger.warning("could not dispatch the next worker run: %s", type(exc).__name__)
+    return False
+
+
+def run_worker(args: argparse.Namespace) -> int:
+    interval = max(60, int(args.interval_seconds))
+    duration_seconds = max(0, int(args.duration_minutes)) * 60
+    started = worker_monotonic()
+
+    candidate: Optional[bool] = None
+    if not args.dry_run:
+        candidate = worker_dispatch_successor()
+
+    passes = 0
+    failures = 0
+    while True:
+        passes += 1
+        rc = worker_run_pass(args.config, args.state, args.dry_run)
+        if rc != 0:
+            failures += 1
+        if not args.dry_run:
+            worker_commit_state_and_config()
+            if candidate is False:
+                candidate = worker_dispatch_successor()
+
+        next_at = started + passes * interval
+        if next_at - started > duration_seconds:
+            break
+        delay = next_at - worker_monotonic()
+        if delay > 0:
+            worker_sleep(delay)
+
+    logger.info(
+        "worker stopped after %d pass(es) in %.0f minute(s); %d pass(es) had errors",
+        passes,
+        (worker_monotonic() - started) / 60.0,
+        failures,
+    )
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     load_dotenv(ROOT / ".env", override=False)
     logging.basicConfig(
@@ -207,10 +426,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     args = build_parser().parse_args(argv)
     try:
+        if args.worker:
+            return run_worker(args)
         return asyncio.run(run_once(args))
     except (config_module.ConfigError, state_module.StateError) as exc:
         logger.error("%s", exc)
         return 1
+    except KeyboardInterrupt:
+        return 0
     except Exception:  # noqa: BLE001 - a workflow run must fail loudly, not silently
         logger.exception("unexpected error")
         return 1
