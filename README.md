@@ -201,13 +201,27 @@ Pine function behavior used in `src/zero_lag.py`:
 - `ta.crossover` / `ta.crossunder`: current comparison true and previous comparison false. Comparisons with `na` are false, so the first signal cannot occur before a previous valid band exists.
 - With these rules, the first major transition can occur on bar index `3 * length` (211 bars needed for length 70).
 
+### Source check against the original script
+
+The original Pine Script TXT file from AlgoAlpha was received on 2026-12-19 and checked against `src/zero_lag.py`:
+
+- Inputs: `length = 70`, `mult = 1.2`, `src = close` (the defaults match `config/config.json`).
+- `lag = math.floor((length - 1) / 2)` -> `floor((length - 1) / 2)` in Python.
+- `zlema = ta.ema(src + (src - src[lag]), length)` -> `ema_pine` on `close + (close - close[lag])`.
+- `volatility = ta.highest(ta.atr(length), length * 3) * mult` -> `rolling_highest(atr_pine(...), length * 3) * mult`.
+- Trend changes: `ta.crossover(close, zlema + volatility)` sets `1`; `ta.crossunder(close, zlema - volatility)` sets `-1` -> same in `compute`.
+- Major trend alerts: `ta.crossover(trend, 0)` and `ta.crossunder(trend, 0)` -> `major` values `1` and `-1` in `compute`.
+- Multi-timeframe trends: `request.security(syminfo.tickerid, tX, trend)` -> the trend computed on closed candles of each configured timeframe.
+- The small entry arrows (`ta.crossover(close, zlema) and trend == 1 and trend[1] == 1` and the bearish mirror) are not used, as requested.
+- Table, plots, colors and alert message text are display-only and are not used.
+
+No difference was found between the original script formulas and `src/zero_lag.py`.
+
 ### What is NOT verified yet
 
 **The Python output has not been compared candle-for-candle with your TradingView chart.**
-At the time of building this project, the original Pine Script TXT file was not in the
-workspace, and TradingView chart exports were not available. The formulas above come
-from the public original source and the reference manual. They are not a substitute for
-a side-by-side parity test on your own data.
+TradingView chart exports were not available. The formulas match the original source, but
+only a side-by-side numeric test on the same candles can prove that the outputs are equal.
 
 Two data limits can cause differences from TradingView even with exact formulas:
 
@@ -227,10 +241,10 @@ Two data limits can cause differences from TradingView even with exact formulas:
    4H candle alignment at Deriv, holidays and market hours). Signals are computed from
    Deriv candles only, so they can differ from a TradingView chart that uses another feed.
 
-### How to complete the parity check
+### How to complete the numeric parity check
 
-Give the complete original Pine Script TXT file and, if possible, a TradingView export
-of the same symbol/timeframe (date, time, ZLEMA, ATR, band values, trend, major signals).
+The source check is done. For a numeric check, send a TradingView export of the same
+symbol/timeframe (date, time, ZLEMA, ATR, band values, trend, major signals).
 Then the values can be compared bar by bar and any difference can be fixed.
 
 Do not change the formulas to make the output look similar. Fix only proven differences.
@@ -354,7 +368,7 @@ Exit codes: `0` = run finished with no errors; `1` = error (config, Deriv, Teleg
 
 ## 11. Known limitations
 
-- TradingView parity is not yet proven candle by candle (see section 6). **Gold daily is the most affected.**
+- The formulas match the original AlgoAlpha Pine Script (see section 6), but the output is not yet compared candle by candle with a TradingView chart. **Gold daily is the most affected.**
 - Deriv gives about one year of daily history. Gold daily cannot use `length` above about 85. Bitcoin daily above about 120.
 - The Gold daily 210-ATR window is full only after about 20 more trading days from the first run (as of 2026-12-19). Until then the Gold daily direction can differ from TradingView.
 - Alerts depend on GitHub Actions and Telegram availability. Schedule runs can be delayed. GitHub may pause schedules on inactive repositories; the state commits keep the repository active, and you can always press **Run workflow** manually.
