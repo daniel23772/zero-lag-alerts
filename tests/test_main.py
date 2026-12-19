@@ -75,6 +75,11 @@ def env(monkeypatch):
     monkeypatch.setattr(main_module, "DerivClient", FakeClient)
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-token")
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "12345")
+    monkeypatch.setattr(
+        main_module.commands,
+        "process_telegram_commands",
+        lambda cfg, state_doc, config_path, token, chat_id: (cfg, 0),
+    )
 
 
 def test_run_sends_alert_and_saves_state(tmp_path, monkeypatch, env):
@@ -153,6 +158,71 @@ def test_dry_run_prints_alerts_but_does_not_send_or_save(tmp_path, monkeypatch, 
     assert state_path.read_text(encoding="utf-8") == before
     output = capsys.readouterr().out
     assert "DRY RUN" in output and "SELL" in output
+
+
+def test_telegram_command_config_change_is_used_in_same_run(tmp_path, monkeypatch, env):
+    config_path = write_config(tmp_path)
+    state_path = write_state(tmp_path)
+    seen = {}
+
+    def fake_process(cfg, state_doc, config_path_arg, token, chat_id):
+        cfg["instruments"]["gold"]["entry_timeframe"] = "1H"
+        state_doc["telegram_update_offset"] = 7
+        return cfg, 1
+
+    async def capture_collect(client, cfg, state_doc, now_epoch, now_iso, notes):
+        seen["entry"] = cfg["instruments"]["gold"]["entry_timeframe"]
+        return [], []
+
+    monkeypatch.setattr(main_module.commands, "process_telegram_commands", fake_process)
+    monkeypatch.setattr(main_module, "collect_instruments", capture_collect)
+
+    rc = main_module.main(["--config", str(config_path), "--state", str(state_path)])
+
+    assert rc == 0
+    assert seen["entry"] == "1H"
+    saved = json.loads(state_path.read_text(encoding="utf-8"))
+    assert saved["telegram_update_offset"] == 7
+
+
+def test_telegram_command_error_does_not_stop_alerts(tmp_path, monkeypatch, env):
+    config_path = write_config(tmp_path)
+    state_path = write_state(tmp_path)
+    sent = []
+
+    def failing_process(*args, **kwargs):
+        raise TelegramError("offline")
+
+    monkeypatch.setattr(main_module.commands, "process_telegram_commands", failing_process)
+    monkeypatch.setattr(main_module, "collect_instruments", fake_collect_with_sell)
+    monkeypatch.setattr(
+        main_module,
+        "send_telegram_message",
+        lambda text, token, chat_id: sent.append(text) or True,
+    )
+
+    rc = main_module.main(["--config", str(config_path), "--state", str(state_path)])
+
+    assert rc == 0
+    assert len(sent) == 1 and "SELL" in sent[0]
+
+
+def test_dry_run_does_not_read_telegram_commands(tmp_path, monkeypatch, env):
+    config_path = write_config(tmp_path)
+    state_path = write_state(tmp_path)
+    calls = {"count": 0}
+
+    def counting_process(cfg, state_doc, config_path_arg, token, chat_id):
+        calls["count"] += 1
+        return cfg, 0
+
+    monkeypatch.setattr(main_module.commands, "process_telegram_commands", counting_process)
+    monkeypatch.setattr(main_module, "collect_instruments", fake_collect_nothing)
+
+    rc = main_module.main(["--config", str(config_path), "--state", str(state_path), "--dry-run"])
+
+    assert rc == 0
+    assert calls["count"] == 0
 
 
 def test_missing_telegram_secrets_fail_before_any_change(tmp_path, monkeypatch, env):
