@@ -1,0 +1,33 @@
+{
+  "global": {
+    "monitor_interval": 300,
+    "length": 70,
+    "band_multiplier": 1.2,
+    "confirmation": "candle_close",
+    "major_signals_only": true,
+    "continuations": false,
+    "duplicate_protection": true
+  },
+  "instruments": {
+    "gold": {
+      "enabled": true,
+      "symbol": "AUTO_DISCOVER",
+      "alert_name": "XAUUSD",
+      "direction_timeframe": "1D",
+      "entry_timeframe": "4H",
+      "exit_mode": "entry_timeframe",
+      "length": 70,
+      "band_multiplier": 1.2
+    },
+    "bitcoin": {
+      "enabled": true,
+      "symbol": "AUTO_DISCOVER",
+      "alert_name": "BTCUSD",
+      "direction_timeframe": "1D",
+      "entry_timeframe": "4H",
+      "exit_mode": "direction_timeframe",
+      "length": 70,
+      "band_multiplier": 1.2
+    }
+  }
+}
