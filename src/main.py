@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import alerts, config as config_module, market, state as state_module
+from . import alerts, commands, config as config_module, market, state as state_module
 from .deriv import DerivClient, DerivError
 from .strategy import evaluate_instrument
 from .telegram import TelegramError, send_telegram_message
@@ -118,6 +118,20 @@ async def run_once(args: argparse.Namespace) -> int:
     if not args.dry_run and (not token or not chat_id):
         logger.error("TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID must be set (or use --dry-run)")
         return 1
+
+    # Telegram commands (/help, /config, /set, /enable, /disable, /reset) are
+    # read before the instruments run, so a change is used in the same run.
+    if not args.dry_run:
+        try:
+            cfg, command_count = commands.process_telegram_commands(
+                cfg, state_doc, args.config, token, chat_id
+            )
+        except TelegramError as exc:
+            logger.warning("Telegram command check failed: %s", exc)
+        else:
+            if command_count:
+                logger.info("read %d Telegram update(s)", command_count)
+                state_module.save_state(state_path, state_doc)
 
     notes: List[str] = []
     errors: List[str] = []
