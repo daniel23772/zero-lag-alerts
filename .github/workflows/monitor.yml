@@ -2,15 +2,18 @@ name: Zero Lag Alerts Monitor
 
 on:
   schedule:
-    # Every 5 minutes (UTC), offset by 2 minutes to avoid the top-of-hour load.
-    # GitHub may delay scheduled runs and can drop them under heavy load.
+    # Fallback trigger only. GitHub can start scheduled runs hours late or drop
+    # them, so the job does not depend on this cron: src/worker.py runs a pass
+    # every 5 minutes inside one job and dispatches its own successor run.
     - cron: "2-59/5 * * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
+  actions: write # the worker dispatches its successor run
 
 # Never run two monitors at the same time: both would read and write state.
+# The successor run waits here and starts when the current job ends.
 concurrency:
   group: zero-lag-alerts-monitor
   cancel-in-progress: false
@@ -18,7 +21,8 @@ concurrency:
 jobs:
   monitor:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    # A job is cancelled after 6 hours (360 minutes). The worker runs for 330.
+    timeout-minutes: 350
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -32,12 +36,13 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Run monitor
+      - name: Run monitor worker (one pass every 5 minutes)
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DERIV_APP_ID: ${{ secrets.DERIV_APP_ID }}
-        run: python -m src.main
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -m src.worker --interval-seconds 300 --duration-minutes 330
 
       - name: Save trading state and config
         if: always()
