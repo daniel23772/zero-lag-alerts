@@ -6,6 +6,7 @@ A read-only alert system for **Gold** and **Bitcoin**.
 - Indicator: original **AlgoAlpha Zero Lag Trend Signals (MTF)** major-trend logic.
 - Strategy: higher-timeframe direction filter (default Daily), entry timeframe (default 4H), and two exit modes.
 - Alerts: **Telegram** (BUY, SELL, CLOSE BUY, CLOSE SELL).
+- Settings: edit `config/config.json`, or send `/help` to the bot and change settings from Telegram.
 - Runs on **GitHub Actions** every 5 minutes. No paid server.
 - It never sends orders to Deriv. You trade manually.
 
@@ -92,7 +93,8 @@ zero-lag-alerts/
 │   ├── zero_lag.py                 # original AlgoAlpha calculations
 │   ├── strategy.py                 # direction / entry / exit logic
 │   ├── alerts.py                   # signal text + duplicate bookkeeping
-│   ├── telegram.py                 # Telegram Bot API sender
+│   ├── commands.py                 # Telegram commands (/help, /config, /set, /reset)
+│   ├── telegram.py                 # Telegram Bot API sender and update reader
 │   ├── state.py                    # persistent state load/save
 │   ├── market.py                   # timeframes, symbol discovery, candle checks
 │   ├── config.py                   # configuration validation
@@ -260,6 +262,45 @@ Do not change the formulas to make the output look similar. Fix only proven diff
 
 The bot can only send messages to chats that started it. For a group, add the bot to the group and use the group chat ID (negative number).
 
+### Telegram commands
+
+The bot reads commands on the next run (up to 5 minutes), replies in the same chat, and saves each change to `config/config.json`. The workflow commits the file. Only the chat ID in `TELEGRAM_CHAT_ID` can use commands; messages from other chats are ignored and get no reply.
+
+| Command | What it does |
+|---|---|
+| `/help` (or `/start`) | Shows all commands and all settings: what each one means, allowed values, defaults and current values. |
+| `/config` | Shows only the settings in use now. A changed value shows its default next to it, for example `1H (default: 4H)`. |
+| `/set <market> <setting> <value>` | Changes one setting. |
+| `/enable <market>` / `/disable <market>` | Turns a market on or off. |
+| `/reset` | Restores every setting to the default values: both markets on, direction `1D`, entry `4H`, exit `entry` (gold) and `direction` (bitcoin), length `70`, band `1.2`. It does not open or close a trade and does not erase alert history. |
+
+`<market>` is `gold`, `bitcoin`, or `both`. `/set both` changes gold and bitcoin together.
+
+Settings you can change:
+
+| Setting | Allowed values | Default |
+|---|---|---|
+| `direction` | `1m, 2m, 3m, 5m, 10m, 15m, 20m, 30m, 1H, 2H, 4H, 8H, 1D` | `1D` (Daily) for both markets |
+| `entry` | same list as `direction` | `4H` for both markets |
+| `exit` | `entry` or `direction` | gold = `entry`, bitcoin = `direction` |
+| `length` | whole number from 1 to 500 | `70` for both markets |
+| `band` | number greater than 0 | `1.2` for both markets |
+
+Examples:
+
+```text
+/set gold entry 1H
+/set gold exit direction
+/set both length 50
+/set bitcoin band 1.5
+/disable bitcoin
+/reset
+```
+
+Fixed settings, shown in `/help` and `/config` but not changed by commands: closed candles only, major trend signals only, no continuation signals, duplicate protection, the 5-minute check interval, the symbol (`AUTO_DISCOVER`) and the alert name. Edit `config/config.json` on GitHub to change those.
+
+A change applies to the same run that reads the command. `/set`, `/enable`, `/disable` and `/reset` change settings only; the saved position and alert history in `state/trading_state.json` stay the same, and the state keeps its existing trend values. If a new `length` is too large for the available candles, the runs fail with an error in the Actions log and a Telegram notice; send `/reset` to return to the default length. Invalid values are rejected with a short reply that starts with `Not saved.`
+
 ## 8. GitHub setup
 
 ### Repository visibility and Actions minutes
@@ -277,19 +318,19 @@ The bot can only send messages to chats that started it. For a group, add the bo
    - `DERIV_APP_ID` (optional; only for the legacy endpoint fallback)
    - `DERIV_WS_URL` (optional; forces one specific Deriv endpoint)
 3. Allow the workflow to save state: **Settings -> Actions -> General -> Workflow permissions -> Read and write permissions**.
-   (The workflow commits `state/trading_state.json` after every run. This keeps the position and duplicate history between runs.)
+   (The workflow commits `state/trading_state.json` and `config/config.json` after the run.)
 4. Push this project to the repository (commands below).
 5. Open the **Actions** tab, choose **Zero Lag Alerts Monitor**, and press **Run workflow**.
    - The first run **initializes** the state: symbols are discovered, trends are recorded, position is `FLAT`, and **no alerts are sent**.
    - From the next closed candle onward, valid major transitions send Telegram alerts.
-6. Check the run log. A successful run ends with `No state change.` or a state commit.
+6. Check the run log. A successful run ends with `No state change.` or a state/config commit.
 
 The workflow file is `.github/workflows/monitor.yml`:
 
 - `schedule: cron "*/5 * * * *"` and `workflow_dispatch` (manual run).
 - `concurrency` group `zero-lag-alerts-monitor` with `cancel-in-progress: false`: two runs never overlap and never corrupt state.
 - `timeout-minutes: 8`: a run cannot hang forever.
-- `contents: write` permission for the state commit.
+- `contents: write` permission for the state and config commits.
 - A failure step sends a short Telegram message if a run fails.
 
 ### Windows PowerShell commands
@@ -338,6 +379,8 @@ For each instrument the state stores:
 - `pending_alerts`: alerts that Telegram did not accept yet. They are retried on the next run.
 - `symbol`, `alert_name`, timestamps.
 
+At the top level, `telegram_update_offset` records the last Telegram message that was read, so each command is handled once.
+
 Behaviour:
 
 - **First run (no state for an instrument):** safe initialization. No historical alerts. Position stays `FLAT`.
@@ -374,5 +417,6 @@ Exit codes: `0` = run finished with no errors; `1` = error (config, Deriv, Teleg
 - Alerts depend on GitHub Actions and Telegram availability. Schedule runs can be delayed. GitHub may pause schedules on inactive repositories; the state commits keep the repository active, and you can always press **Run workflow** manually.
 - Signals are computed only when the workflow runs. A candle that closes between two runs is processed on the next run.
 - No automatic trading. No stop loss, take profit or position size logic. The system only tracks FLAT / LONG / SHORT and sends alerts.
+- Telegram commands are read only when a run starts, so a reply can take up to 5 minutes. If the bot cannot read Telegram messages, the run still computes and sends alerts and logs a warning.
 - This project does not read TradingView and makes no promise about future prices.
 - A Telegram alert is not a guarantee of delivery to your phone if Telegram itself is down; the pending queue resends on the next successful run.
