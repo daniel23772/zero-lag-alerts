@@ -5,9 +5,9 @@
       "initialized_at_utc": "2026-12-19T11:19:47Z",
       "last_processed_epoch": {
         "1D": 1797984000,
-        "4H": 1798099200
+        "4H": 1798113600
       },
-      "last_run_utc": "2026-12-24T15:57:47Z",
+      "last_run_utc": "2026-12-24T16:02:48Z",
       "last_signal": null,
       "pending_alerts": [],
       "position": "FLAT",
@@ -23,9 +23,9 @@
       "initialized_at_utc": "2026-12-19T11:19:47Z",
       "last_processed_epoch": {
         "1D": 1797984000,
-        "4H": 1798099200
+        "4H": 1798113600
       },
-      "last_run_utc": "2026-12-24T15:57:47Z",
+      "last_run_utc": "2026-12-24T16:02:48Z",
       "last_signal": null,
       "pending_alerts": [],
       "position": "FLAT",
