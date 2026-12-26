@@ -4,10 +4,10 @@
       "alert_name": "BTCUSD",
       "initialized_at_utc": "2026-12-19T11:19:47Z",
       "last_processed_epoch": {
-        "1D": 1798070400,
-        "4H": 1798214400
+        "1D": 1798156800,
+        "4H": 1798228800
       },
-      "last_run_utc": "2026-12-25T23:59:44Z",
+      "last_run_utc": "2026-12-26T00:04:44Z",
       "last_signal": null,
       "pending_alerts": [],
       "position": "FLAT",
@@ -25,7 +25,7 @@
         "1D": 1798070400,
         "4H": 1798128000
       },
-      "last_run_utc": "2026-12-25T23:59:44Z",
+      "last_run_utc": "2026-12-26T00:04:44Z",
       "last_signal": null,
       "pending_alerts": [],
       "position": "FLAT",
