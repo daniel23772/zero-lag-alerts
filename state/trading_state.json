@@ -4,10 +4,10 @@
       "alert_name": "BTCUSD",
       "initialized_at_utc": "2026-12-19T11:19:47Z",
       "last_processed_epoch": {
-        "1D": 1798502400,
-        "4H": 1798632000
+        "1D": 1798588800,
+        "4H": 1798660800
       },
-      "last_run_utc": "2026-12-30T17:36:47Z",
+      "last_run_utc": "2026-12-31T02:58:37Z",
       "last_signal": null,
       "pending_alerts": [],
       "position": "FLAT",
@@ -22,10 +22,10 @@
       "alert_name": "XAUUSD",
       "initialized_at_utc": "2026-12-19T11:19:47Z",
       "last_processed_epoch": {
-        "1D": 1798502400,
-        "4H": 1798632000
+        "1D": 1798588800,
+        "4H": 1798660800
       },
-      "last_run_utc": "2026-12-30T17:36:47Z",
+      "last_run_utc": "2026-12-31T02:58:37Z",
       "last_signal": null,
       "pending_alerts": [],
       "position": "FLAT",
